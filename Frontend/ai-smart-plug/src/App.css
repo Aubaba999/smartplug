@@ -1,0 +1,96 @@
+/* พื้นหลังเว็บสว่าง ตัวหนังสือดำ */
+body {
+  background-color: #f4f7f6;
+  color: #000000; 
+  font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+  margin: 0;
+  padding: 0;
+}
+
+/* จัดให้อยู่กึ่งกลางจอภาพ */
+#root {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 100vh;
+  width: 100%;
+}
+
+.app-container {
+  text-align: center;
+  padding: 20px;
+  width: 100%;
+  max-width: 1200px; /* ขยายขนาดรับ 3 การ์ด */
+}
+
+h1 { color: #2c3e50; margin-bottom: 5px; } /* สีน้ำเงินเข้มดูเป็นทางการ */
+.status-bar { margin-bottom: 30px; font-weight: bold; color: #333; }
+
+.card-container {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 20px;
+}
+
+/* ปรับการ์ดเป็นสีขาว เงาบางๆ */
+.card {
+  background: #ffffff;
+  padding: 20px;
+  border-radius: 12px;
+  box-shadow: 0 4px 15px rgba(0,0,0,0.08);
+  width: 300px;
+  border-top: 5px solid #3498db;
+  text-align: left;
+  color: #000000;
+}
+
+.card h2 { margin-top: 0; color: #2c3e50; text-align: center; font-weight: bold; }
+/* เปลี่ยนสี AI ทายผลให้เด่นขึ้นบนพื้นขาว */
+.ai-predict { font-size: 1.1em; color: #e67e22; margin-bottom: 10px; font-weight: bold; } 
+.cost-text { color: #27ae60; font-weight: bold; font-size: 1.2em; }
+
+hr { border-color: #ecf0f1; border-width: 1px; margin: 15px 0; }
+
+.action-group {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+input {
+  width: 58%;
+  padding: 8px;
+  border: 1px solid #bdc3c7; /* เพิ่มกรอบให้เห็นชัดบนพื้นขาว */
+  border-radius: 4px;
+  background: #fdfdfd;
+  font-weight: bold;
+  color: #000;
+}
+
+button {
+  padding: 8px 10px;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-weight: bold;
+  color: white;
+  transition: 0.2s;
+}
+
+.btn-ai { background-color: #9b59b6; width: 38%; }
+.btn-ai:hover { background-color: #8e44ad; }
+.btn-set { background-color: #3498db; width: 38%; }
+.btn-set:hover { background-color: #2980b9; }
+.btn-reset { background-color: #e74c3c; width: 100%; margin-top: 5px; }
+.btn-reset:hover { background-color: #c0392b; }
+
+.btn-excel {
+  background-color: #27ae60;
+  padding: 15px 30px;
+  font-size: 1.2em;
+  margin-top: 40px;
+  border-radius: 50px;
+  box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+}
+.btn-excel:hover { background-color: #2ecc71; transform: translateY(-2px); }
