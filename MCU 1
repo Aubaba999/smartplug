@@ -1,0 +1,269 @@
+#include <WiFi.h>
+#include <ESPmDNS.h>
+#include <WiFiUdp.h>
+#include <ArduinoOTA.h>
+#include <PubSubClient.h>
+#include <PZEM004Tv30.h>
+#include <WebSocketsClient.h>
+#include <esp_now.h>
+
+// MAC Address ของบอร์ด 2 (ใส่ของบอร์ดปลายทางให้ถูก)
+uint8_t mcu2_MAC[] = {0x10, 0x06, 0x1C, 0xA6, 0x9B, 0x8C}; 
+
+// 📦 กล่องข้อมูลอัปเกรดใหม่
+typedef struct DataFromMCU1 {
+  // ช่องที่ 1 (ครบ 6 ค่า)
+  float current_I_1;
+  float voltage_V_1;
+  float power_P_1;
+  float energy_kWh_1;
+  float frequency_1;
+  float pf_1;
+  char predict_1[20];
+  
+  // ช่องที่ 2 (ครบ 6 ค่า)
+  float current_I_2;
+  float voltage_V_2;
+  float power_P_2;
+  float energy_kWh_2;
+  float frequency_2;
+  float pf_2;
+  char predict_2[20];
+
+  // ช่องที่ 3 (ครบ 6 ค่า)
+  float current_I_3;
+  float voltage_V_3;
+  float power_P_3;
+  float energy_kWh_3;
+  float frequency_3;
+  float pf_3;
+  char predict_3[20];
+} DataFromMCU1;
+
+DataFromMCU1 mcu1Data;
+esp_now_peer_info_t peerInfo;
+
+const char* ssid = "aubaba";
+const char* password = "99*Aubaba";
+const char mqtt_broker[]="broker.emqx.io"; 
+
+WiFiClient espClient;
+PubSubClient mqttClient(espClient);
+
+// 🔌 ประกาศ PZEM 3 ตัว ใช้ Serial เดียวกัน
+PZEM004Tv30 pzem1(Serial, 3, 1, 0x01);
+PZEM004Tv30 pzem2(Serial, 3, 1, 0x02);
+PZEM004Tv30 pzem3(Serial, 3, 1, 0x03);
+
+WebSocketsClient sensorWS;
+bool wsConnected = false;
+
+unsigned long previousMillis = 0;
+
+// 👇 กูแก้ตรงนี้ให้มึงแล้ว อัปเดตทุก 1 วินาที โคตรเรียลไทม์!
+const long interval = 1000; 
+
+unsigned long lastMqttReconnectAttempt = 0;
+
+void OnDataSent(const uint8_t *mac_addr, esp_now_send_status_t status) {
+  if (status == ESP_NOW_SEND_SUCCESS) {
+    mqttClient.publish("smart-plug/plug/espnow_status", "Success: MCU2 Received!");
+  } else {
+    mqttClient.publish("smart-plug/plug/espnow_status", "Fail: MCU2 Offline / Out of range!");
+  }
+}
+
+void onSensorWSEvent(WStype_t type, uint8_t* payload, size_t length) {
+  if (type == WStype_CONNECTED) {
+    wsConnected = true;
+    Serial.println("[WS] ✅ เชื่อมต่อ Backend สำเร็จ!");
+  } else if (type == WStype_DISCONNECTED) {
+    wsConnected = false;
+    Serial.println("[WS] ❌ หลุดจาก Backend");
+  }
+}
+
+void callback(char* topic, byte* payload, unsigned int length) {
+  String message = "";
+  for (int i = 0; i < length; i++) {
+    message += (char)payload[i];
+  }
+  
+  String t = String(topic);
+
+  if (t == "smart-plug/plug/ch1/prediction" || t == "smart-plug/plug/ch1/label") {
+    strlcpy(mcu1Data.predict_1, message.c_str(), sizeof(mcu1Data.predict_1));
+    esp_now_send(mcu2_MAC, (uint8_t *) &mcu1Data, sizeof(mcu1Data));
+  }
+  else if (t == "smart-plug/plug/ch2/prediction" || t == "smart-plug/plug/ch2/label") {
+    strlcpy(mcu1Data.predict_2, message.c_str(), sizeof(mcu1Data.predict_2));
+    esp_now_send(mcu2_MAC, (uint8_t *) &mcu1Data, sizeof(mcu1Data));
+  }
+  else if (t == "smart-plug/plug/ch3/prediction" || t == "smart-plug/plug/ch3/label") {
+    strlcpy(mcu1Data.predict_3, message.c_str(), sizeof(mcu1Data.predict_3));
+    esp_now_send(mcu2_MAC, (uint8_t *) &mcu1Data, sizeof(mcu1Data));
+  }
+}
+
+void setup() {
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(ssid, password);
+sensorWS.begin("10.170.196.165", 8000, "/ws/sensor");
+sensorWS.onEvent(onSensorWSEvent);
+sensorWS.setReconnectInterval(3000);
+  while (WiFi.waitForConnectResult() != WL_CONNECTED) {
+    delay(5000);
+    ESP.restart(); 
+  }
+
+  if (esp_now_init() == ESP_OK) {
+    memcpy(peerInfo.peer_addr, mcu2_MAC, 6);
+    peerInfo.channel = 0; 
+    peerInfo.encrypt = false;
+    esp_now_add_peer(&peerInfo);
+    esp_now_register_send_cb((esp_now_send_cb_t)OnDataSent);
+  }
+
+  ArduinoOTA.setHostname("SmartPlug_V1_OTA");
+  ArduinoOTA.begin();
+
+  mqttClient.setServer(mqtt_broker, 1883);
+  mqttClient.setCallback(callback);
+}
+
+void reconnectMQTT() {
+  if (mqttClient.connect("smart-plug_SmartPlug_999")) {
+    mqttClient.publish("smart-plug/status", "ESP32 is ONLINE!");
+    mqttClient.subscribe("smart-plug/plug/ch1/prediction");
+    mqttClient.subscribe("smart-plug/plug/ch2/prediction");
+    mqttClient.subscribe("smart-plug/plug/ch3/prediction");
+    mqttClient.subscribe("smart-plug/plug/ch1/label");
+    mqttClient.subscribe("smart-plug/plug/ch2/label");
+    mqttClient.subscribe("smart-plug/plug/ch3/label");
+  }
+}
+
+void loop() {
+  ArduinoOTA.handle();
+  sensorWS.loop(); 
+  if (!mqttClient.connected()) {
+    long now = millis();
+    if (now - lastMqttReconnectAttempt > 5000) {
+      lastMqttReconnectAttempt = now;
+      reconnectMQTT();
+    }
+  } else {
+    mqttClient.loop();
+  }
+
+  unsigned long currentMillis = millis();
+  if (currentMillis - previousMillis >= interval) {
+    previousMillis = currentMillis;
+
+    float v1 = pzem1.voltage();
+    float i1 = pzem1.current();
+    float p1 = pzem1.power();
+    float e1 = pzem1.energy();
+    float f1 = pzem1.frequency();
+    float pf1 = pzem1.pf();
+
+    float v2 = pzem2.voltage();
+    float i2 = pzem2.current();
+    float p2 = pzem2.power();
+    float e2 = pzem2.energy();
+    float f2 = pzem2.frequency();
+    float pf2 = pzem2.pf();
+
+    float v3 = pzem3.voltage();
+    float i3 = pzem3.current();
+    float p3 = pzem3.power();
+    float e3 = pzem3.energy();
+    float f3 = pzem3.frequency();
+    float pf3 = pzem3.pf();
+
+    // --- ส่วนของ MQTT (อัปเกรดแก้ปัญหาข้อมูลล้น) ---
+    
+    if (!isnan(v1)) {
+      String payload1 = "{";
+      payload1 += "\"voltage\":" + String(v1, 1) + ",";
+      payload1 += "\"current\":" + String(i1, 3) + ",";
+      payload1 += "\"power\":" + String(p1, 1) + ",";
+      payload1 += "\"energy\":" + String(e1, 3) + ",";
+      payload1 += "\"frequency\":" + String(f1, 1) + ",";
+      payload1 += "\"pf\":" + String(pf1, 2);
+      payload1 += "}";
+      mqttClient.publish("smart-plug/plug/ch1/data", payload1.c_str());
+    } else {
+      mqttClient.publish("smart-plug/plug/debug1", "Error CH1: NaN");
+    }
+
+    // 📦 มัดรวมของ CH2 โยนตูมเดียว!
+    if (!isnan(v2)) {
+      String payload2 = "{";
+      payload2 += "\"voltage\":" + String(v2, 1) + ",";
+      payload2 += "\"current\":" + String(i2, 3) + ",";
+      payload2 += "\"power\":" + String(p2, 1) + ",";
+      payload2 += "\"energy\":" + String(e2, 3) + ",";
+      payload2 += "\"frequency\":" + String(f2, 1) + ",";
+      payload2 += "\"pf\":" + String(pf2, 2);
+      payload2 += "}";
+      mqttClient.publish("smart-plug/plug/ch2/data", payload2.c_str());
+    } else {
+      mqttClient.publish("smart-plug/plug/debug2", "Error CH2: NaN");
+    }
+
+    // 📦 มัดรวมของ CH3 โยนตูมเดียว! (คิวนี้ส่งทันแน่นอน ไม่ต้องมี delay)
+    if (!isnan(v3)) {
+      String payload3 = "{";
+      payload3 += "\"voltage\":" + String(v3, 1) + ",";
+      payload3 += "\"current\":" + String(i3, 3) + ",";
+      payload3 += "\"power\":" + String(p3, 1) + ",";
+      payload3 += "\"energy\":" + String(e3, 3) + ",";
+      payload3 += "\"frequency\":" + String(f3, 1) + ",";
+      payload3 += "\"pf\":" + String(pf3, 2);
+      payload3 += "}";
+      mqttClient.publish("smart-plug/plug/ch3/data", payload3.c_str());
+    } else {
+      mqttClient.publish("smart-plug/plug/debug3", "Error CH3: NaN");
+    }
+
+    if (wsConnected) {
+  // มัดรวม 3 ช่องส่งทีเดียว
+  String wsPayload = "{";
+  wsPayload += "\"ch1\":{\"voltage\":" + String(isnan(v1)?0:v1,1) + ",\"current\":" + String(isnan(i1)?0:i1,3) + ",\"power\":" + String(isnan(p1)?0:p1,1) + ",\"frequency\":" + String(isnan(f1)?0:f1,1) + ",\"pf\":" + String(isnan(pf1)?0:pf1,2) + "},";
+  wsPayload += "\"ch2\":{\"voltage\":" + String(isnan(v2)?0:v2,1) + ",\"current\":" + String(isnan(i2)?0:i2,3) + ",\"power\":" + String(isnan(p2)?0:p2,1) + ",\"frequency\":" + String(isnan(f2)?0:f2,1) + ",\"pf\":" + String(isnan(pf2)?0:pf2,2) + "},";
+  wsPayload += "\"ch3\":{\"voltage\":" + String(isnan(v3)?0:v3,1) + ",\"current\":" + String(isnan(i3)?0:i3,3) + ",\"power\":" + String(isnan(p3)?0:p3,1) + ",\"frequency\":" + String(isnan(f3)?0:f3,1) + ",\"pf\":" + String(isnan(pf3)?0:pf3,2) + "}";
+  wsPayload += "}";
+  
+  sensorWS.sendTXT(wsPayload);
+  Serial.println("[WS] 📡 ส่ง sensor ผ่าน WebSocket แล้ว");
+}
+
+    mqttClient.loop(); // ดันข้อมูลออกเน็ตทีเดียวจบ! โคตรลื่น
+
+    // --- ส่วนของ ESP-NOW ---
+    mcu1Data.voltage_V_1   = isnan(v1) ? 0.0 : v1;
+    mcu1Data.current_I_1   = isnan(i1) ? 0.0 : i1;
+    mcu1Data.power_P_1     = isnan(p1) ? 0.0 : p1;
+    mcu1Data.energy_kWh_1  = isnan(e1) ? 0.0 : e1;
+    mcu1Data.frequency_1   = isnan(f1) ? 0.0 : f1;
+    mcu1Data.pf_1          = isnan(pf1) ? 0.0 : pf1;
+
+    mcu1Data.voltage_V_2   = isnan(v2) ? 0.0 : v2;
+    mcu1Data.current_I_2   = isnan(i2) ? 0.0 : i2;
+    mcu1Data.power_P_2     = isnan(p2) ? 0.0 : p2;
+    mcu1Data.energy_kWh_2  = isnan(e2) ? 0.0 : e2;
+    mcu1Data.frequency_2   = isnan(f2) ? 0.0 : f2;
+    mcu1Data.pf_2          = isnan(pf2) ? 0.0 : pf2;
+
+    mcu1Data.voltage_V_3   = isnan(v3) ? 0.0 : v3;
+    mcu1Data.current_I_3   = isnan(i3) ? 0.0 : i3;
+    mcu1Data.power_P_3     = isnan(p3) ? 0.0 : p3;
+    mcu1Data.energy_kWh_3  = isnan(e3) ? 0.0 : e3;
+    mcu1Data.frequency_3   = isnan(f3) ? 0.0 : f3;
+    mcu1Data.pf_3          = isnan(pf3) ? 0.0 : pf3;
+
+    esp_now_send(mcu2_MAC, (uint8_t *) &mcu1Data, sizeof(mcu1Data));
+    
+  }
+}
