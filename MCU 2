@@ -1,0 +1,133 @@
+#include <WiFi.h>
+#include <esp_now.h>
+#include <PubSubClient.h>
+#include <LiquidCrystal_I2C.h>
+#include <HTTPClient.h> // 📌 1. เพิ่มไลบรารี LINE Notify
+
+// 📌 2. ใส่ LINE Token ของคุณตรงนี้
+String LINE_TOKEN = "t0Cg/wb4jaybG4eXg3xMtqlrdZ5xlnzDrFUVZeNuYbkTyhR00pacGICtO2OGv5/AbfG51XWPVtbG23duXxA9V+9zGTAu3wmumqhF+SE+U452OfdNmRHejxhPJZhqMPYTA/Vo1Kz4PEXPqRXaRrm7MgdB04t89/1O/w1cDnyilFU="; 
+String LINE_USER_ID = "U49b4a29972db6692f828118ded4476a6";
+
+// --- ตั้งค่าขา Relay ทั้ง 3 รู ---
+#define RELAY_PIN_1 25 
+#define RELAY_PIN_2 26
+#define RELAY_PIN_3 27 
+
+// --- ตั้งค่า PWM หรี่จอ LCD ---
+#define PWM_PIN 15           
+const int pwmFreq = 5000;    
+const int pwmResolution = 8; 
+
+uint8_t mcu1_MAC[] = {0xCC, 0x7B, 0x5C, 0x28, 0x37, 0x08}; 
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+esp_now_peer_info_t peerInfo;
+
+// --- โครงสร้างข้อมูล ---
+typedef struct DataFromMCU1 {
+  float current_I_1; float voltage_V_1; float power_P_1; float energy_kWh_1; float frequency_1; float pf_1; char predict_1[20];
+  float current_I_2; float voltage_V_2; float power_P_2; float energy_kWh_2; float frequency_2; float pf_2; char predict_2[20];
+  float current_I_3; float voltage_V_3; float power_P_3; float energy_kWh_3; float frequency_3; float pf_3; char predict_3[20]; 
+} DataFromMCU1;
+
+DataFromMCU1 mcu1Data;
+
+// --- ตัวแปรคำนวณค่าไฟ ---
+float limit_baht_1 = 100.0, limit_baht_2 = 100.0, limit_baht_3 = 100.0;
+float offset_cost_1 = 0.0, offset_cost_2 = 0.0, offset_cost_3 = 0.0;
+float current_cost_1 = 0.0, current_cost_2 = 0.0, current_cost_3 = 0.0;
+float unit_price = 5.0; 
+
+// --- ตัวแปรสถานะและโหมดการทำงาน ---
+volatile bool switch_state_1 = true;
+volatile bool switch_state_2 = true;
+volatile bool switch_state_3 = true;
+volatile bool is_smart_mode = true; 
+
+// 📌 3. ตัวแปรป้องกันการส่ง LINE สแปมซ้ำๆ
+bool notified_ch1 = false, notified_ch2 = false, notified_ch3 = false;
+volatile bool needLineNotify_1 = false;
+volatile bool needLineNotify_2 = false;
+volatile bool needLineNotify_3 = false;
+
+unsigned long lastLcdChange = 0;
+int lcdPage = 0; 
+volatile bool newDataReady = false; 
+volatile bool publishReady = false; 
+
+const char* ssid = "aubaba";
+const char* password = "99*Aubaba";
+const char* mqtt_server = "broker.emqx.io"; 
+
+WiFiClient espClient;
+PubSubClient client(espClient);
+
+void OnDataRecv(const esp_now_recv_info *info, const uint8_t *incomingData, int len) {
+  DataFromMCU1 newData;
+  memcpy(&newData, incomingData, sizeof(newData));
+  
+  //อัปเดต sensor ทุกครั้ง
+  mcu1Data.current_I_1 = newData.current_I_1; mcu1Data.voltage_V_1 = newData.voltage_V_1; mcu1Data.power_P_1 = newData.power_P_1; mcu1Data.energy_kWh_1 = newData.energy_kWh_1;
+  mcu1Data.current_I_2 = newData.current_I_2; mcu1Data.voltage_V_2 = newData.voltage_V_2; mcu1Data.power_P_2 = newData.power_P_2; mcu1Data.energy_kWh_2 = newData.energy_kWh_2;
+  mcu1Data.current_I_3 = newData.current_I_3; mcu1Data.voltage_V_3 = newData.voltage_V_3; mcu1Data.power_P_3 = newData.power_P_3; mcu1Data.energy_kWh_3 = newData.energy_kWh_3;
+  
+  // ใช้ค่าเก่าจนกว่าจะมี อัปเดต
+  if (strlen(newData.predict_1) > 0) strlcpy(mcu1Data.predict_1, newData.predict_1, sizeof(mcu1Data.predict_1));
+  if (strlen(newData.predict_2) > 0) strlcpy(mcu1Data.predict_2, newData.predict_2, sizeof(mcu1Data.predict_2));
+  if (strlen(newData.predict_3) > 0) strlcpy(mcu1Data.predict_3, newData.predict_3, sizeof(mcu1Data.predict_3));
+
+  newDataReady = true; 
+}
+
+
+// รับคำสั่ง 3 ประเภท
+  // 1. Reset ค่าไฟ → เซฟค่า energy ปัจจุบันเป็น offset
+  // 2. ตั้ง Limit → เปลี่ยน limit_baht
+  // 3. สั่ง Switch ON/OFF → เปลี่ยน switch_state
+  // 4. เปลี่ยนโหมด SMART/NORMAL
+
+void mqttCallback(char* topic, byte* payload, unsigned int length) {
+  String msg = ""; for (int i = 0; i < length; i++) { msg += (char)payload[i]; }
+  String top = String(topic);
+
+  // 📌 4. เมื่อ Reset หรือเปลี่ยน Limit ให้ปลดล็อกสถานะการแจ้งเตือน
+  if (top == "smartplug/reset/ch1") { offset_cost_1 = mcu1Data.energy_kWh_1 * unit_price; notified_ch1 = false; } 
+  else if (top == "smartplug/reset/ch2") { offset_cost_2 = mcu1Data.energy_kWh_2 * unit_price; notified_ch2 = false; }
+  else if (top == "smartplug/reset/ch3") { offset_cost_3 = mcu1Data.energy_kWh_3 * unit_price; notified_ch3 = false; }
+  
+  if (top == "smartplug/set_limit/ch1") { limit_baht_1 = msg.toFloat(); notified_ch1 = false; }
+  else if (top == "smartplug/set_limit/ch2") { limit_baht_2 = msg.toFloat(); notified_ch2 = false; }
+  else if (top == "smartplug/set_limit/ch3") { limit_baht_3 = msg.toFloat(); notified_ch3 = false; }
+
+  if (top == "smartplug/switch/ch1") { switch_state_1 = (msg == "ON" || msg == "1"); }
+  else if (top == "smartplug/switch/ch2") { switch_state_2 = (msg == "ON" || msg == "1"); }
+  else if (top == "smartplug/switch/ch3") { switch_state_3 = (msg == "ON" || msg == "1"); }
+
+  if (top == "smartplug/mode") { is_smart_mode = (msg == "SMART" || msg == "1"); }
+}
+
+void reconnectMQTT() {
+  while (!client.connected()) {
+    if (client.connect("SmartPlug_MCU2_8899")) { 
+      client.subscribe("smartplug/set_limit/#"); 
+      client.subscribe("smartplug/reset/#"); 
+      client.subscribe("smartplug/switch/#"); 
+      client.subscribe("smartplug/mode"); 
+    } else {
+      vTaskDelay(5000 / portTICK_PERIOD_MS); 
+    }
+  }
+}
+
+// 📌 5. ฟังก์ชันส่ง LINE (ให้ Core 0 เป็นคนเรียกใช้)
+void sendLineNotify(String message) {
+  if (WiFi.status() == WL_CONNECTED) {
+    HTTPClient http;
+    http.begin("https://notify-api.line.me/api/notify");
+    http.addHeader("Authorization", "Bearer " + LINE_TOKEN);
+    http.addHeader("Content-Type", "application/x-www-form-urlencoded");
+    int httpCode = http.POST("message=" + message);
+    if (httpCode == 200) Serial.println("✅ LINE Notify Sent!");
+    else Serial.println("❌ LINE Notify Error: " + String(httpCode));
+    http.end();
+  }
+}
